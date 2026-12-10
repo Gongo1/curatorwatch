@@ -4,6 +4,7 @@ import { EXCLUDED_CURATOR_VAULT_FILTER } from "@/lib/curator-aliases";
 import { countedVaultWhere } from "@/lib/data-quality/counting";
 import { sanitizeApy } from "@/lib/utils/sanitize-apy";
 import { cacheGet, cacheSet } from "@/lib/cache";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 // Morpho protocol fee (15% of interest earned goes to Morpho protocol)
 // Only applies to Morpho vaults — other protocols have their own fee structures
@@ -20,26 +21,21 @@ export async function GET() {
     }
 
     // Get all vaults with their latest snapshots
-    const vaults = await prisma.vault.findMany({
-      where: {
-        ...countedVaultWhere(),
-        ...EXCLUDED_CURATOR_VAULT_FILTER,
-      },
-      select: {
-        dataSource: true,
-        performanceFee: true,
-        managementFee: true,
-        createdAt: true,
-        snapshots: {
-          orderBy: { timestamp: "desc" },
-          take: 1,
-          select: {
-            totalAssetsUsd: true,
-            avgNetApy: true,
-          },
+    const vaults = await withLatestSnapshot(
+      await prisma.vault.findMany({
+        where: {
+          ...countedVaultWhere(),
+          ...EXCLUDED_CURATOR_VAULT_FILTER,
         },
-      },
-    });
+        select: {
+          id: true,
+          dataSource: true,
+          performanceFee: true,
+          managementFee: true,
+          createdAt: true,
+        },
+      })
+    );
 
     let totalCuratorFees = 0;
     let totalMorphoFees = 0;

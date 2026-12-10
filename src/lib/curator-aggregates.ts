@@ -7,6 +7,7 @@ import { EXCLUDED_CURATORS } from "@/lib/curator-aliases";
 import { sanitizeApy, sanitizeApyPct, sanitizeApyForStorage } from "@/lib/utils/sanitize-apy";
 import { stablecoinSharePct } from "@/lib/utils/asset-class";
 import { countedVaultWhere } from "@/lib/data-quality/counting";
+import { latestSnapshotByVault } from "@/lib/db/latest-snapshots";
 
 export interface AssetDistribution {
   symbol: string;
@@ -141,16 +142,14 @@ export async function getPaginatedCuratorAggregates(
     include: {
       vaults: {
         where: vaultSome,
-        include: {
-          snapshots: {
-            orderBy: { timestamp: "desc" },
-            take: 1, // Only latest snapshot
-          },
-        },
       },
     },
   });
-  const totalCurators = curators.length;
+  // Latest snapshot per vault, by index (see latest-snapshots.ts for why this
+  // is not a nested include).
+  const latestSnapshot = await latestSnapshotByVault(
+    curators.flatMap((c) => c.vaults.map((v) => v.id))
+  );
 
   // Calculate aggregates
   const aggregates: CuratorAggregates[] = [];
@@ -176,7 +175,7 @@ export async function getPaginatedCuratorAggregates(
         ((vault as Record<string, unknown>).dataSource as string) ?? "morpho"
       );
 
-      const snap = vault.snapshots[0];
+      const snap = latestSnapshot.get(vault.id);
       if (!snap) continue;
 
       const tvl = snap.totalAssetsUsd;
@@ -301,12 +300,6 @@ export async function getCuratorAggregates(
     include: {
       vaults: {
         where: countedVaultWhere(),
-        include: {
-          snapshots: {
-            orderBy: { timestamp: "desc" },
-            take: 1,
-          },
-        },
       },
     },
   });
@@ -314,6 +307,7 @@ export async function getCuratorAggregates(
   if (!curator) return null;
 
   const vaults = curator.vaults;
+  const latestSnapshot = await latestSnapshotByVault(vaults.map((v) => v.id));
   let totalAUM = 0;
   let weightedApySum = 0;
   let weightedNetApySum = 0;
@@ -328,7 +322,7 @@ export async function getCuratorAggregates(
       ((vault as Record<string, unknown>).dataSource as string) ?? "morpho"
     );
 
-    const snap = vault.snapshots[0];
+    const snap = latestSnapshot.get(vault.id);
     if (!snap) continue;
 
     const tvl = snap.totalAssetsUsd;

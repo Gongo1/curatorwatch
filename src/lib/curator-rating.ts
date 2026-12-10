@@ -11,6 +11,7 @@
  */
 
 import { prisma } from "@/lib/db";
+import { withLatestVaultSnapshots } from "@/lib/db/latest-snapshots";
 import { summarizeIncidents } from "@/lib/incidents";
 
 // ============================================================================
@@ -142,12 +143,11 @@ const TIER_CONFIG: Record<CuratorTier, {
 
 export async function calculateCuratorRating(curatorAddress: string): Promise<CuratorRiskRating> {
   // Get curator data
-  const curator = await prisma.curator.findFirst({
+  const curatorRow = await prisma.curator.findFirst({
     where: { address: { equals: curatorAddress, mode: "insensitive" } },
     include: {
       vaults: {
         include: {
-          snapshots: { orderBy: { timestamp: "desc" }, take: 1 },
           adapterAllocations: { orderBy: { snapshotTime: "desc" }, take: 20 },
           marketAllocations: { orderBy: { snapshotTime: "desc" }, take: 20 },
           riskSnapshots: { orderBy: { timestamp: "desc" }, take: 1 },
@@ -156,20 +156,19 @@ export async function calculateCuratorRating(curatorAddress: string): Promise<Cu
     },
   });
 
-  // Get all curators for peer comparison
-  const allCurators = await prisma.curator.findMany({
-    include: {
-      vaults: {
-        include: {
-          snapshots: { orderBy: { timestamp: "desc" }, take: 1 },
-        },
-      },
-    },
-  });
+  // Get all curators for peer comparison. Only each vault's latest snapshot is
+  // read from them, and that comes from the indexed lookup, not an include
+  // (which loaded every snapshot of every vault on each rating).
+  const allCurators = await withLatestVaultSnapshots(
+    await prisma.curator.findMany({
+      include: { vaults: { select: { id: true } } },
+    })
+  );
 
-  if (!curator) {
+  if (!curatorRow) {
     return getUnknownCuratorRating(curatorAddress);
   }
+  const [curator] = await withLatestVaultSnapshots([curatorRow]);
 
   let score = 50; // Start at median
   const redFlags: RedFlag[] = [];
