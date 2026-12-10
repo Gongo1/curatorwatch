@@ -16,8 +16,10 @@
  * through the full set and normalizes each item back to the internal
  * `TurtleOpportunity` shape, so every downstream consumer is unchanged.
  *
- * NOTE: the authenticated deposit / membership / verify / deal-sync calls still
- * live on v1 (see earn-client.ts, deal-sync.ts) and are intentionally untouched.
+ * NOTE: deal-sync.ts moved to v2 on 2026-12-09, when Turtle retired `/v1`
+ * (every v1 path now answers 404). earn-client.ts (the browser deposit client)
+ * still targets v1 and is unused: no page imports it, and v2 answers 401 to the
+ * publishable key it sends. It needs a v2 rewrite before a deposit flow ships.
  */
 
 import type {
