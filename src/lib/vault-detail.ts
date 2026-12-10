@@ -23,6 +23,9 @@ export const fetchVaultDetail = cache(async function fetchVaultDetail(
         mode: "insensitive",
       },
     },
+    // The match ignores letter case, so two rows can qualify if one was ever
+    // written under a different casing. Take the live one, then the oldest.
+    orderBy: [{ active: "desc" }, { createdAt: "asc" }],
     include: {
       snapshots: {
         orderBy: { timestamp: "desc" },

@@ -119,7 +119,12 @@ export interface EulerAttribution {
 
 /** One labeled vault, normalized from `/v3/labels/vaults`. */
 export interface EulerVaultLabel {
-  /** Lowercased vault address. */
+  /**
+   * Vault address exactly as the API publishes it (EIP-55 mixed case). Do not
+   * lowercase it here: the Sonic reader uses it as the Vault row key, which is
+   * matched case-sensitively. Lowercasing it (2026-12-10, for a few minutes)
+   * made that run create a second row for each Sonic vault.
+   */
   address: string;
   /** "evk" | "earn" | "securitize" (as the API reports it). */
   vaultType: string | null;
@@ -248,7 +253,7 @@ export async function fetchEulerVaultLabels(
     const entitySlug = row.entityId ?? row.resolved?.entityId ?? null;
     const entity = entitySlug ? entities.get(entitySlug) : undefined;
     return {
-      address: row.address.toLowerCase(),
+      address: row.address,
       vaultType: row.vaultType ?? null,
       entitySlug,
       entityName: entity?.name?.trim() || null,
@@ -277,10 +282,11 @@ export async function fetchEulerAttribution(
   const deprecated = new Set<string>();
 
   for (const label of labels) {
-    if (label.deprecated) deprecated.add(label.address);
+    const address = label.address.toLowerCase();
+    if (label.deprecated) deprecated.add(address);
     if (!label.entitySlug || ENTITY_DENYLIST.has(label.entitySlug)) continue;
     if (!label.entityName) continue;
-    attribution.set(label.address, {
+    attribution.set(address, {
       entitySlug: label.entitySlug,
       entityName: label.entityName,
       entityUrl: label.entityUrl,
