@@ -10,8 +10,8 @@
  *   - updateCuratorStats(): Curator.vaultCount / totalAssetsManaged over
  *     COUNTED vaults only, in one set-based statement;
  *   - ensureTotalsEpoch() / getTotalsEpoch(): the restatement marker that
- *     keeps AUM alerts and digest flows from comparing across a change in the
- *     counting rules.
+ *     keeps AUM alerts and digest flows from comparing across a change in
+ *     which vaults count (a rule change, or a source returning after a gap).
  * Relative imports: tsx-run collector scripts import this module.
  */
 
@@ -211,12 +211,34 @@ export async function finalizeCollection(): Promise<ExclusionRunResult & { curat
 // ── Totals restatement marker ───────────────────────────────────────────────
 
 /**
- * Bump when the counting rules change in a way that moves curator AUM. The
- * first collect run on new rules writes one TOTALS_RESTATED marker; AUM alerts
- * and digest flows ignore baselines older than the latest marker, so a rule
- * change never reads as an outflow.
+ * Restatements of curator totals, oldest first. Add an entry whenever curator
+ * AUM moves for a reason that is not money moving:
+ *   - the counting rules change, or
+ *   - a source comes back after an outage long enough for its vaults to age
+ *     out of the totals (STALE_AFTER_DAYS). Each vault leaving reads as an AUM
+ *     drop, and all of them returning at once reads as an inflow.
+ * The first collect run after an entry ships writes one TOTALS_RESTATED
+ * marker; AUM alerts and digest flows ignore baselines older than the latest
+ * marker. Ship the entry AFTER the event (after the restored source has
+ * collected again), or the marker lands before the jump it is meant to hide.
  */
-export const TOTALS_RULES_VERSION = "2026-09-30";
+const RESTATEMENTS: { version: string; title: string; description: string }[] = [
+  {
+    version: "2026-09-30",
+    title: "Totals restated: double counts and stale rows removed",
+    description:
+      "Vault totals now leave out wrapper tokens, bridged copies, nested deposits, vaults tracked twice, phantom accrual, unlisted vaults and rows with no data for 7+ days. These rows stay visible on their pages. AUM changes are measured from this point.",
+  },
+  {
+    version: "2026-12-10",
+    title: "Totals restated: Morpho V1 and Euler vaults are counted again",
+    description:
+      "Collection of Morpho V1 and Euler vaults stopped on 2026-12-02 and 2026-12-03. A vault with no data for 7 days leaves the totals, so these vaults dropped out on 2026-12-09 and 2026-12-10, and returned on 2026-12-10 when collection resumed. No money moved: curator AUM changes across this gap are not flows, and AUM alerts restart from here.",
+  },
+];
+
+/** The current restatement: the marker ensureTotalsEpoch() writes once. */
+export const TOTALS_RULES_VERSION = RESTATEMENTS[RESTATEMENTS.length - 1].version;
 
 /** Latest restatement time, or null if totals were never restated. */
 export async function getTotalsEpoch(): Promise<Date | null> {
@@ -245,15 +267,15 @@ export async function ensureTotalsEpoch(): Promise<Date> {
   if (existing) return existing.detectedAt;
 
   const now = new Date();
+  const current = RESTATEMENTS[RESTATEMENTS.length - 1];
   await prisma.platformAlert.create({
     data: {
       scope: "ecosystem",
       changeType: ALERT_TYPES.TOTALS_RESTATED,
       severity: "info",
-      title: "Totals restated: double counts and stale rows removed",
-      description:
-        "Vault totals now leave out wrapper tokens, bridged copies, nested deposits, vaults tracked twice, phantom accrual, unlisted vaults and rows with no data for 7+ days. These rows stay visible on their pages. AUM changes are measured from this point.",
-      metadata: { version: TOTALS_RULES_VERSION },
+      title: current.title,
+      description: current.description,
+      metadata: { version: current.version },
       detectedAt: now,
     },
   });
