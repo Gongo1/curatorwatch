@@ -25,7 +25,7 @@ export const ALERT_TYPES = {
 
   // Ecosystem-level (stored in PlatformAlert)
   ECOSYSTEM_AUM_DROP: "ECOSYSTEM_AUM_DROP", // Total platform AUM fell >3% in 24h
-  TOTALS_RESTATED: "TOTALS_RESTATED",     // Counting rules changed; AUM baselines before this are not comparable
+  TOTALS_RESTATED: "TOTALS_RESTATED",     // Counted vault set changed (rules, or a source back after a gap); earlier AUM baselines are not comparable
 } as const;
 
 export type AlertType = (typeof ALERT_TYPES)[keyof typeof ALERT_TYPES];
@@ -183,7 +183,7 @@ export const ALERT_METADATA: Record<
     label: "Totals Restated",
     color: "blue",
     description:
-      "The rules for which vaults count toward totals changed. AUM before this point is not directly comparable, so AUM alerts restart from here.",
+      "The set of vaults that count toward totals changed: a rule change, or a data source returning after an outage. AUM before this point is not directly comparable, so AUM alerts restart from here.",
   },
 };
 
