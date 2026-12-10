@@ -231,9 +231,9 @@ const RESTATEMENTS: { version: string; title: string; description: string }[] = 
   },
   {
     version: "2026-12-10",
-    title: "Totals restated: Morpho V1 and Euler vaults are counted again",
+    title: "Totals restated: Euler and Morpho V1 data resumed after an outage",
     description:
-      "Collection of Morpho V1 and Euler vaults stopped on 2026-12-02 and 2026-12-03. A vault with no data for 7 days leaves the totals, so these vaults dropped out on 2026-12-09 and 2026-12-10, and returned on 2026-12-10 when collection resumed. No money moved: curator AUM changes across this gap are not flows, and AUM alerts restart from here.",
+      "Collection of Euler and Morpho V1 vaults stopped on 2026-12-02 and 2026-12-03 and resumed on 2026-12-10. Euler vaults left the totals on 2026-12-09 (a vault with no data for 7 days is not counted) and returned on 2026-12-10. Morpho V1 vaults were not updated for a week and were refreshed on 2026-12-10, so a week of change arrived at once. AUM changes across this gap are not 24-hour flows. AUM alerts and Curator Daily flows restart from here.",
   },
 ];
 
@@ -253,8 +253,13 @@ export async function getTotalsEpoch(): Promise<Date | null> {
 /**
  * Write the marker for TOTALS_RULES_VERSION if it is missing; return the
  * epoch. Call before the first CuratorSnapshot computed on the new rules.
+ *
+ * The marker's title and description are public (the alerts feed shows them).
+ * If the entry's wording is corrected after the marker was written, the stored
+ * row is brought in line here; its time, which is the epoch, never moves.
  */
 export async function ensureTotalsEpoch(): Promise<Date> {
+  const current = RESTATEMENTS[RESTATEMENTS.length - 1];
   const existing = await prisma.platformAlert.findFirst({
     where: {
       scope: "ecosystem",
@@ -262,12 +267,19 @@ export async function ensureTotalsEpoch(): Promise<Date> {
       metadata: { path: ["version"], equals: TOTALS_RULES_VERSION },
     },
     orderBy: { detectedAt: "desc" },
-    select: { detectedAt: true },
+    select: { id: true, detectedAt: true, title: true, description: true },
   });
-  if (existing) return existing.detectedAt;
+  if (existing) {
+    if (existing.title !== current.title || existing.description !== current.description) {
+      await prisma.platformAlert.update({
+        where: { id: existing.id },
+        data: { title: current.title, description: current.description },
+      });
+    }
+    return existing.detectedAt;
+  }
 
   const now = new Date();
-  const current = RESTATEMENTS[RESTATEMENTS.length - 1];
   await prisma.platformAlert.create({
     data: {
       scope: "ecosystem",
