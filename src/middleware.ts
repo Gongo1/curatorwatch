@@ -1,34 +1,29 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { ACCOUNT_API_PATHS, ACCOUNT_TOOL_PATHS } from "@/lib/gate/config";
 
-// Hard account wall: anonymous users see the home page (top-3 ranking), docs,
-// and changelog — nothing else. Every other page redirects to home with the
-// create-account/sign-in modal auto-opened (?join=1); every other API returns
-// 401. Signed-in requests pass straight through. When the gate flag is off (or
-// keys are absent) this is a pure pass-through, so the dark path is unchanged.
+// Reading is open; the tools need an account (policy and the path lists live
+// in lib/gate/config). An anonymous request for a tool page goes to the home
+// page with the create-account/sign-in modal open (?join=1) and returns to the
+// tool afterwards; an anonymous call to a tool API gets 401. Everything else,
+// signed in or not, passes straight through. When the accounts flag is off (or
+// the Clerk key is absent) this is a pure pass-through.
+//
+// Routes are open unless listed, so the email links (/api/alerts/confirm,
+// /api/alerts/unsubscribe) work in a browser that has no session. Under the
+// earlier allowlist they answered 401 to a signed-out reader.
 const gateEnabled =
   process.env.NEXT_PUBLIC_FEATURE_ACCOUNT_GATE === "true" &&
   !!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
 
-const isPublic = createRouteMatcher([
-  "/",
-  "/docs(.*)",
-  "/changelog(.*)",
-  "/sso-callback", // Clerk OAuth landing — completes before a session exists
-  "/robots.txt",
-  "/sitemap(.*)",
-  "/api/dashboard", // anonymous responses are truncated inside the route
-  "/api/stats/aum-growth", // home TVL chart (aggregate top-6 series — part of the public shop window)
-  "/api/track-gate",
-  "/api/account(.*)",
-  "/api/cron(.*)", // secret-protected, sessionless — must never be walled
-  "/api/health",
-  "/api/data-as-of", // per-source "as of" stamp shown on the public home page
+const needsAccount = createRouteMatcher([
+  ...ACCOUNT_TOOL_PATHS.map((p) => `${p}(.*)`),
+  ...ACCOUNT_API_PATHS.map((p) => `${p}(.*)`),
 ]);
 
 export default gateEnabled
   ? clerkMiddleware(async (auth, req) => {
-      if (isPublic(req)) return;
+      if (!needsAccount(req)) return;
       const { userId } = await auth();
       if (userId) return;
       if (req.nextUrl.pathname.startsWith("/api/")) {

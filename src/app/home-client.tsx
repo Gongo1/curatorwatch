@@ -8,9 +8,7 @@ import { ApyDistViz, type ApyDistribution } from "@/components/ApyDistViz";
 import type { CuratorDashboardItem, CuratorDashboardStats } from "@/lib/types/api";
 import { curatorSlug } from "@/lib/curator-aliases";
 import type { HomeOverview } from "@/lib/home-overview";
-import { useGate } from "@/lib/gate/GateProvider";
 import { EmailDeliveryCard } from "@/components/gate/EmailDeliveryCard";
-import type { RankingGateMeta } from "@/lib/gate/config";
 import { Newswire } from "@/components/news/Newswire";
 import type { RecentNewsItem } from "@/lib/news/queries";
 import { StressStrip } from "@/components/home/StressStrip";
@@ -75,49 +73,14 @@ interface CuratorsHomeProps {
   stats: CuratorDashboardStats;
   apyDist: ApyDistribution | null;
   news: RecentNewsItem[];
-  /** First-viewport aggregates — computed server-side from the FULL curator
-   *  set so the public market line reconciles with total TVL even when the
-   *  account gate truncates the ranking rows. */
+  /** First-viewport aggregates, computed server-side from the curator set. */
   overview: HomeOverview;
   /** 7-day stress readings from stored digests; null until the first edition. */
   stress?: { points: StressPoint[]; drivers: string[] } | null;
-  gate?: RankingGateMeta | null;
 }
 
-export function CuratorsHome({ curators, stats, apyDist, news, overview, stress = null, gate = null }: CuratorsHomeProps) {
+export function CuratorsHome({ curators, stats, apyDist, news, overview, stress = null }: CuratorsHomeProps) {
   const { mix, concFlags, largest } = overview;
-  const { enabled: gateOn, ready: gateReady, isSignedIn } = useGate();
-
-  // Signed-in visitors land on the same ISR shell as everyone else (truncated
-  // rows when the gate is on); upgrade to the full ranking client-side. The
-  // /api/dashboard call is authenticated by the session cookie.
-  const [liveCurators, setLiveCurators] = useState(curators);
-  const [liveGate, setLiveGate] = useState(gate);
-  useEffect(() => {
-    setLiveCurators(curators);
-    setLiveGate(gate);
-  }, [curators, gate]);
-  useEffect(() => {
-    if (!gateOn || !gate?.truncated || !gateReady || !isSignedIn) return;
-    let active = true;
-    fetch("/api/dashboard?page=1&pageSize=100&sortBy=aum&sortOrder=desc")
-      .then((r) => r.json())
-      .then((j) => {
-        if (!active) return;
-        const inner = j?.curators?.data;
-        if (Array.isArray(inner?.curators) && inner.curators.length && !inner?.gate?.truncated) {
-          setLiveCurators(
-            (inner.curators as CuratorDashboardItem[]).map((c) => ({ ...c, vaults: [] }))
-          );
-          setLiveGate(null);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [gateOn, gateReady, isSignedIn, gate]);
-
   const today = stress?.points.length ? stress.points[stress.points.length - 1] : null;
   const band = today && (today.band as StressBand) in BAND_TEXT ? (today.band as StressBand) : null;
 
@@ -157,9 +120,9 @@ export function CuratorsHome({ curators, stats, apyDist, news, overview, stress 
         <div className="grid gap-1.5 min-w-0">
           <Panel
             title="Curator ranking"
-            meta={`${gate?.totalCount ?? liveCurators.length} curators · by TVL`}
+            meta={`${curators.length} curators · by TVL`}
           >
-            <CuratorIndex curators={liveCurators} gate={liveGate} totalAUM={stats.totalAUM} />
+            <CuratorIndex curators={curators} totalAUM={stats.totalAUM} />
           </Panel>
           <Panel title="Tracked TVL by curator" meta="top 6 · stacked · 30 days" bodyClassName="p-3">
             <ChartWhenVisible />

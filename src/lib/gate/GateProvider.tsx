@@ -20,8 +20,10 @@ export interface GateApi {
   /** True once the auth state is known (prevents locked-flash for returning users). */
   ready: boolean;
   isSignedIn: boolean;
-  /** Open the Create Account modal for a trigger (e.g. "table", "compare"). */
-  openGate: (trigger: string) => void;
+  /** Open the Create Account modal for a trigger (e.g. "compare", "alerts").
+   *  `dest` is the same-origin path to open once signed in (a tool the visitor
+   *  was heading to); without it the current page reloads. */
+  openGate: (trigger: string, dest?: string) => void;
 }
 
 const noopApi: GateApi = {
@@ -92,9 +94,10 @@ function GateProviderLive({ children }: { children: ReactNode }) {
   }, [isLoaded, isSignedIn]);
 
   const openGate = useCallback(
-    (t: string) => {
+    (t: string, destination?: string) => {
       trackGate("gate_click", { trigger: t });
       if (isSignedIn) return; // gated UI shouldn't render signed-in; belt & braces
+      setDest(safeNextPath(destination ?? null));
       setTrigger(t);
       trackGate("modal_open", { trigger: t });
     },

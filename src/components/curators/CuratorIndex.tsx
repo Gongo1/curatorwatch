@@ -8,9 +8,6 @@ import { formatCurrency } from "@/lib/utils/format";
 import { curatorSlug } from "@/lib/curator-aliases";
 import { hasCuratorDisclosure } from "@/lib/curator-disclosures";
 import { DisclosureFlag } from "@/components/DisclosureFlag";
-import { useGate } from "@/lib/gate/GateProvider";
-import { GateTableOverlay } from "@/components/gate/GateTableOverlay";
-import type { RankingGateMeta } from "@/lib/gate/config";
 import { RANKING_COLS } from "./ranking-cols";
 
 function initials(name: string): string {
@@ -50,7 +47,6 @@ function Th({
   title,
   sortKey,
   sortDir,
-  truncated,
   onSort,
 }: {
   k: SortKey;
@@ -59,7 +55,6 @@ function Th({
   title?: string;
   sortKey: SortKey;
   sortDir: 1 | -1;
-  truncated: boolean;
   onSort: (k: SortKey) => void;
 }) {
   const activeKey = sortKey === k;
@@ -68,7 +63,7 @@ function Th({
       type="button"
       onClick={() => onSort(k)}
       aria-pressed={activeKey}
-      title={truncated ? "Sort the full ranking — free account" : title}
+      title={title}
       className={`label hover:text-text-primary transition-colors ${activeKey ? "text-accent-blue" : ""} ${className}`}
     >
       {children}
@@ -81,11 +76,9 @@ function Th({
 
 export function CuratorIndex({
   curators,
-  gate = null,
   totalAUM,
 }: {
   curators: CuratorDashboardItem[];
-  gate?: RankingGateMeta | null;
   /** Tracked TVL across all curators — the "share" column's denominator. */
   totalAUM?: number;
 }) {
@@ -94,14 +87,6 @@ export function CuratorIndex({
   const [sortKey, setSortKey] = useState<SortKey>("tvl");
   const [sortDir, setSortDir] = useState<1 | -1>(-1);
   const [limit, setLimit] = useState(PAGE);
-  const { ready, isSignedIn, openGate } = useGate();
-
-  // Data-driven gating: the payload itself says whether it was truncated. The
-  // overlay renders only once auth state is known AND the viewer is anonymous —
-  // signed-in visitors on the ISR shell see plain rows while the full list
-  // upgrade-fetches (no locked-flash, per the gating spec).
-  const truncated = !!gate?.truncated;
-  const locked = truncated && ready && !isSignedIn;
   const denom = totalAUM ?? curators.reduce((s, c) => s + c.totalAUM, 0);
 
   const rows = useMemo(() => {
@@ -131,10 +116,6 @@ export function CuratorIndex({
   }, [curators, query, filterSrc, sortKey, sortDir]);
 
   const onSort = (k: SortKey) => {
-    if (truncated) {
-      openGate("tools");
-      return;
-    }
     if (k === sortKey) setSortDir((d) => (d === 1 ? -1 : 1));
     else {
       setSortKey(k);
@@ -155,15 +136,11 @@ export function CuratorIndex({
             type="search"
             aria-label="Filter curators by name"
             value={query}
-            readOnly={truncated}
-            onFocus={truncated ? () => openGate("tools") : undefined}
-            onClick={truncated ? () => openGate("tools") : undefined}
             onChange={(e) => {
-              if (truncated) return;
               setQuery(e.target.value);
               setLimit(PAGE);
             }}
-            placeholder={`Filter ${gate?.totalCount ?? curators.length} curators`}
+            placeholder={`Filter ${curators.length} curators`}
             autoComplete="off"
             className="field h-7 pl-7 text-sm"
           />
@@ -175,10 +152,6 @@ export function CuratorIndex({
               type="button"
               aria-pressed={filterSrc === ch.key}
               onClick={() => {
-                if (truncated) {
-                  openGate("tools");
-                  return;
-                }
                 setFilterSrc(ch.key);
                 setLimit(PAGE);
               }}
@@ -197,12 +170,12 @@ export function CuratorIndex({
       {/* column header */}
       <div className={`${RANKING_COLS} gap-3 px-3 h-7 items-center border-b border-border bg-background`}>
         <span className="label text-right">#</span>
-        <Th sortKey={sortKey} sortDir={sortDir} truncated={truncated} onSort={onSort} k="name" className="text-left">Curator</Th>
-        <Th sortKey={sortKey} sortDir={sortDir} truncated={truncated} onSort={onSort} k="vaults" className="text-right hidden md:block">Vaults</Th>
-        <Th sortKey={sortKey} sortDir={sortDir} truncated={truncated} onSort={onSort} k="stable" className="text-right hidden xl:block" title="Stablecoin share of the curator's TVL">Stable</Th>
-        <Th sortKey={sortKey} sortDir={sortDir} truncated={truncated} onSort={onSort} k="apy" className="text-right hidden sm:block" title="TVL-weighted net APY">Net APY</Th>
+        <Th sortKey={sortKey} sortDir={sortDir} onSort={onSort} k="name" className="text-left">Curator</Th>
+        <Th sortKey={sortKey} sortDir={sortDir} onSort={onSort} k="vaults" className="text-right hidden md:block">Vaults</Th>
+        <Th sortKey={sortKey} sortDir={sortDir} onSort={onSort} k="stable" className="text-right hidden xl:block" title="Stablecoin share of the curator's TVL">Stable</Th>
+        <Th sortKey={sortKey} sortDir={sortDir} onSort={onSort} k="apy" className="text-right hidden sm:block" title="TVL-weighted net APY">Net APY</Th>
         <span className="label text-right hidden xl:block" title="Share of tracked TVL">Share</span>
-        <Th sortKey={sortKey} sortDir={sortDir} truncated={truncated} onSort={onSort} k="tvl" className="text-right">TVL</Th>
+        <Th sortKey={sortKey} sortDir={sortDir} onSort={onSort} k="tvl" className="text-right">TVL</Th>
       </div>
 
       {/* rows */}
@@ -265,15 +238,7 @@ export function CuratorIndex({
         </ol>
       )}
 
-      {/* Locked continuation: decoy rows + sign-up panel (anonymous, truncated payloads only) */}
-      {locked && gate && (
-        <GateTableOverlay
-          totalCount={gate.totalCount}
-          teaseNames={(gate.teaseNames ?? []).filter((n): n is string => !!n)}
-        />
-      )}
-
-      {!truncated && rows.length > limit && (
+      {rows.length > limit && (
         <button
           type="button"
           onClick={() => setLimit((l) => l + 25)}

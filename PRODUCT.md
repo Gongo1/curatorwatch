@@ -39,9 +39,12 @@ covers every tracked curator, nightly, and shows how they behave over time.
 
 ## Operating Context
 
-- Account wall (live since 2026-07-28): anonymous visitors see the home page
-  (top-3 ranking rows plus public aggregates), /docs and /changelog. Every
-  other route redirects to `/?join=1&next=<path>`, which opens sign-up.
+- Open reading (since 2026-12-09): anyone can read the ranking, curator and
+  vault pages, yields, fees, liquidations, the change feed and Curator Daily.
+  A free account is needed only for the tools (Compare, LP Calculator,
+  Portfolio) and for email subscriptions; a signed-out visitor who opens a
+  tool gets the sign-up panel and continues to the tool afterwards. This
+  replaced the 2026-07-28 account wall (home page with the top 3 rows only).
 - Sign-up is passwordless: email → 6-digit code (Clerk) → handle. Existing
   emails fall through to sign-in with the same UI. Google OAuth exists, dark
   behind `NEXT_PUBLIC_FEATURE_GOOGLE_AUTH`.
