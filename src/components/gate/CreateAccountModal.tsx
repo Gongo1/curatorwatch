@@ -14,18 +14,14 @@ import { trackGate } from "@/lib/gate/track";
 
 // Context-aware headlines — the panel mirrors the intent it interrupted.
 const HEADLINES: Record<string, string> = {
-  table: "See the full curator ranking",
-  tools: "Search, sort, and filter every curator",
   compare: "Compare curators side by side",
   calculator: "Show my projection",
-  charts: "See the full TVL history",
+  portfolio: "Track your vault positions",
   alerts: "Set your first alert",
-  header: "Open the full terminal",
-  soft: "Open the full terminal",
+  header: "Create your free account",
   signin: "Sign in to CuratorWatch",
-  wall: "This page needs a free account",
+  wall: "This tool needs a free account",
   digest: "Get the Curator Daily by email",
-  explore: "See more of the data",
   handle: "Choose your handle",
 };
 

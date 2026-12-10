@@ -1,16 +1,27 @@
-// Account-gate feature flag. NEXT_PUBLIC_ so it's a build-time constant on the
+// Accounts feature flag. NEXT_PUBLIC_ so it's a build-time constant on the
 // client (stable hook order for the flag-switched components) and readable
-// server-side in routes/middleware. Ships dark until flipped in Vercel.
+// server-side in routes/middleware. Off = no accounts at all, everything open.
 export const GATE_ENABLED =
   process.env.NEXT_PUBLIC_FEATURE_ACCOUNT_GATE === "true";
 
-/** Rows anonymous users see in the curator ranking. Hard-wall policy
- *  (2026-07-28): home + top 3 only; everything else requires an account. */
-export const FREE_RANKING_ROWS = 3;
+/**
+ * Access policy (2026-12-09): the data is open to read. Anyone can browse the
+ * ranking, curator and vault pages, yields, fees, liquidations, the change
+ * feed and Curator Daily without an account. A free account is needed only
+ * for the tools below and for email subscriptions.
+ *
+ * This replaced the 2026-07-28 hard wall (home page with the top 3 rows, then
+ * sign-up for everything else).
+ */
+export const ACCOUNT_TOOL_PATHS = ["/compare", "/calculator", "/portfolio"] as const;
 
-/** Below-the-fold curator names surfaced as *text* in the gate overlay
- *  ("Sentora, K3 Capital + N more"). Names only — never row data. */
-export const TEASE_NAMES = 3;
+/** API routes behind an account: the tools' own endpoints and alert sign-up. */
+export const ACCOUNT_API_PATHS = ["/api/alerts/subscribe", "/api/portfolio"] as const;
+
+/** True for a page that needs an account (a tool path or anything under it). */
+export function requiresAccount(pathname: string): boolean {
+  return ACCOUNT_TOOL_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
 
 /** Google OAuth button. Ships dark until the Google social connection is
  *  configured on the Clerk instance (prod needs custom OAuth credentials). */
@@ -22,13 +33,6 @@ export const HANDLE_RE = /^[a-z0-9-]{3,20}$/;
 /** Post-auth return destinations must be same-origin paths (no open redirects). */
 export function safeNextPath(raw: string | null): string | null {
   return raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : null;
-}
-
-/** Truncation metadata attached to gated ranking payloads (server-derived). */
-export interface RankingGateMeta {
-  truncated: boolean;
-  totalCount: number;
-  teaseNames: (string | null)[];
 }
 
 /** Derive the pre-filled handle suggestion from an email local part. */

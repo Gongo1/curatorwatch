@@ -2,6 +2,7 @@
 
 import { Check, ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useGate } from "@/lib/gate/GateProvider";
 
 interface CuratorOption {
   id: string;
@@ -25,6 +26,10 @@ export function AlertSubscribeCard() {
 
   const tgChannel = process.env.NEXT_PUBLIC_TELEGRAM_CHANNEL_URL;
   const [banner, setBanner] = useState<string | null>(null);
+  // The change feed on this page is open to read; subscribing needs an
+  // account (and /api/alerts/subscribe answers 401 without one).
+  const { enabled: accountsOn, ready: authReady, isSignedIn, openGate } = useGate();
+  const needsAccount = accountsOn && authReady && !isSignedIn;
 
   // Feedback after the confirm/unsubscribe redirects (?subscribe=…)
   useEffect(() => {
@@ -110,7 +115,11 @@ export function AlertSubscribeCard() {
               Telegram channel <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
           )}
-          <button type="button" onClick={() => setOpen(true)} className="btn btn-primary">
+          <button
+            type="button"
+            onClick={() => (needsAccount ? openGate("alerts", "/alerts") : setOpen(true))}
+            className="btn btn-primary"
+          >
             Email alerts
           </button>
         </div>

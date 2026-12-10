@@ -5,11 +5,13 @@ import { useRouter } from "next/navigation";
 import { FUNCTIONS } from "@/lib/functions";
 import { curatorSlug } from "@/lib/curator-aliases";
 import { useGate } from "@/lib/gate/GateProvider";
+import { requiresAccount } from "@/lib/gate/config";
 
 // The command line: type a function code (CMP, YLD…), a page name, or a
 // curator name, then Enter or GO. "/" or ⌘K focuses it from anywhere.
-// Curator names load on first focus for viewers allowed to open profiles;
-// anonymous viewers get functions plus a sign-up row for curator search.
+// Curator names load on first focus, for everyone. A tool that needs an
+// account is marked "Free account" for a signed-out viewer and opens the
+// sign-up panel in place, which continues to the tool afterwards.
 
 interface CuratorHit {
   name: string;
@@ -18,9 +20,8 @@ interface CuratorHit {
 }
 
 type Result =
-  | { kind: "fn"; id: string; code: string; label: string; href: string }
+  | { kind: "fn"; id: string; code: string; label: string; href: string; locked: boolean }
   | { kind: "curator"; id: string; label: string; href: string; aum: number }
-  | { kind: "gate"; id: string; label: string }
   | { kind: "loading"; id: string; label: string }
   | { kind: "error"; id: string; label: string };
 
@@ -67,8 +68,8 @@ export function CommandLine({
   onDone?: () => void;
 }) {
   const router = useRouter();
-  const { enabled: gateOn, isSignedIn, openGate } = useGate();
-  const canSearchCurators = !gateOn || isSignedIn;
+  const { enabled: accountsOn, ready: authReady, isSignedIn, openGate } = useGate();
+  const anonymous = accountsOn && authReady && !isSignedIn;
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -96,7 +97,7 @@ export function CommandLine({
 
   // Load curator names on first focus or first keystroke, whichever comes first.
   const ensureCurators = useCallback(() => {
-    if (canSearchCurators && curators.length === 0 && !loadingCurators) {
+    if (curators.length === 0 && !loadingCurators) {
       setLoadingCurators(true);
       setCuratorsFailed(false);
       loadCurators()
@@ -104,7 +105,7 @@ export function CommandLine({
         .catch(() => setCuratorsFailed(true))
         .finally(() => setLoadingCurators(false));
     }
-  }, [canSearchCurators, curators.length, loadingCurators]);
+  }, [curators.length, loadingCurators]);
 
   const onFocus = useCallback(() => {
     setOpen(true);
@@ -127,27 +128,32 @@ export function CommandLine({
           code.toLowerCase() === q ? 0 : code.toLowerCase().startsWith(q) ? 1 : 2;
         return rank(a.code) - rank(b.code);
       })
-      .map<Result>((f) => ({ kind: "fn", id: `fn-${f.code}`, code: f.code, label: f.label, href: f.href }));
+      .map<Result>((f) => ({
+        kind: "fn",
+        id: `fn-${f.code}`,
+        code: f.code,
+        label: f.label,
+        href: f.href,
+        locked: anonymous && requiresAccount(f.href),
+      }));
 
     if (!q) return fns.slice(0, 9);
 
     const out: Result[] = [...fns.slice(0, 4)];
-    if (canSearchCurators && loadingCurators && curators.length === 0) {
+    if (loadingCurators && curators.length === 0) {
       out.push({ kind: "loading", id: "loading", label: "Loading curator names…" });
-    } else if (canSearchCurators && curatorsFailed && curators.length === 0) {
+    } else if (curatorsFailed && curators.length === 0) {
       out.push({ kind: "error", id: "error", label: "Curator names did not load. Click the field again to retry." });
-    } else if (canSearchCurators) {
+    } else {
       curators
         .filter((c) => c.name.toLowerCase().includes(q))
         .slice(0, 6)
         .forEach((c) =>
           out.push({ kind: "curator", id: `cur-${c.href}`, label: c.name, href: c.href, aum: c.aum })
         );
-    } else if (q.length >= 2) {
-      out.push({ kind: "gate", id: "gate", label: `Search curators for “${query.trim()}”` });
     }
     return out;
-  }, [query, curators, canSearchCurators, loadingCurators, curatorsFailed]);
+  }, [query, curators, anonymous, loadingCurators, curatorsFailed]);
 
   const run = useCallback(
     (r: Result | undefined) => {
@@ -155,8 +161,8 @@ export function CommandLine({
       setOpen(false);
       setQuery("");
       inputRef.current?.blur();
-      if (r.kind === "gate") {
-        openGate("tools");
+      if (r.kind === "fn" && r.locked) {
+        openGate(r.href.slice(1), r.href);
         return;
       }
       router.push(r.href);
@@ -220,7 +226,7 @@ export function CommandLine({
         onFocus={onFocus}
         onBlur={() => setTimeout(() => setOpen(false), 120)}
         onKeyDown={onKeyDown}
-        placeholder={canSearchCurators ? "Function or curator name" : "Function code or page"}
+        placeholder="Function or curator name"
         className="peer min-w-0 flex-1 h-8 bg-background border-y border-border-strong px-1 font-mono text-[0.8rem] uppercase text-text-primary placeholder:normal-case placeholder:text-text-muted focus:outline-none"
       />
       <kbd className="hidden md:flex items-center px-2 bg-background border-y border-border-strong font-mono text-[0.7rem] text-text-muted peer-focus:hidden">
@@ -256,7 +262,9 @@ export function CommandLine({
                 <>
                   <span className="w-11 font-mono text-[0.75rem] font-bold text-accent-blue">{r.code}</span>
                   <span className="text-sm text-text-primary">{r.label}</span>
-                  <span className="ml-auto label">Function</span>
+                  <span className={`ml-auto label ${r.locked ? "text-accent-blue" : ""}`}>
+                    {r.locked ? "Free account" : "Function"}
+                  </span>
                 </>
               )}
               {r.kind === "curator" && (
@@ -271,13 +279,6 @@ export function CommandLine({
               )}
               {r.kind === "loading" && (
                 <span className="pl-14 text-sm text-text-tertiary">{r.label}</span>
-              )}
-              {r.kind === "gate" && (
-                <>
-                  <span className="w-11 font-mono text-[0.75rem] font-bold text-text-tertiary">CUR</span>
-                  <span className="text-sm text-text-primary truncate">{r.label}</span>
-                  <span className="ml-auto label text-accent-blue">Free account</span>
-                </>
               )}
             </li>
           ))}

@@ -5,7 +5,6 @@
 "use client";
 
 import Link from "next/link";
-import { useGate } from "@/lib/gate/GateProvider";
 
 export interface NewswireRow {
   id: string;
@@ -73,10 +72,6 @@ export function Newswire({
   emptyHint = "No headlines naming this curator yet. We scan major crypto desks every few hours.",
 }: NewswireProps) {
   const rows = limit ? items.slice(0, limit) : items;
-  // Anonymous users can read the strip, but any click nudges toward an account.
-  const { enabled: gateOn, ready: gateReady, isSignedIn, openGate } = useGate();
-  const anonGated = gateOn && gateReady && !isSignedIn;
-
   // Headline table: a compact vertically scrollable list — ~4 full headlines
   // visible, scroll down for older. Each row: sentiment dot · full headline ·
   // source · date + age. Renders nothing when there's no news.
@@ -106,24 +101,14 @@ export function Newswire({
             );
             return (
               <li key={r.id}>
-                {anonGated ? (
-                  <button
-                    type="button"
-                    onClick={() => openGate("explore")}
-                    className="block w-full text-left group hover:bg-background-hover transition-colors"
-                  >
-                    {inner}
-                  </button>
-                ) : (
-                  <a
-                    href={r.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="block group hover:bg-background-hover transition-colors"
-                  >
-                    {inner}
-                  </a>
-                )}
+                <a
+                  href={r.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block group hover:bg-background-hover transition-colors"
+                >
+                  {inner}
+                </a>
               </li>
             );
           })}

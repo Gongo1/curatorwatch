@@ -178,10 +178,6 @@ export default function DocsPage() {
                 <><b className="text-text-primary">All curators</b> — the full list, ranked by TVL. You can search and sort the list.</>,
               ]}
             />
-            <Note>
-              An account is necessary to see more than the top 3 rows of the
-              curator list. See <a href="#accounts" className="text-accent-blue hover:underline">Accounts</a>.
-            </Note>
           </DocSection>
 
           <DocSection id="curators" title="Curator profiles">
@@ -311,11 +307,11 @@ export default function DocsPage() {
           </DocSection>
 
           <DocSection id="accounts" title="Accounts">
-            <p>A free account is necessary to see the full data.</p>
+            <p>You can read all the data without an account.</p>
             <p>
-              An anonymous visitor sees three surfaces only: the home page (the
-              top 3 rows), these documents, and the changelog. The other pages
-              ask you to sign in.
+              A free account is necessary for the tools only: Compare, the LP
+              Calculator, and email alerts (alerts on your curators, and the
+              Curator Daily by email).
             </p>
             <p>To create an account:</p>
             <Steps
