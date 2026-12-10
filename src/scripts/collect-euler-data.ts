@@ -497,7 +497,7 @@ export async function collectEulerData(): Promise<EulerCollectionResult> {
             continue;
           }
 
-          kept.add(`${addressLower}:${vault.chainId}`);
+          kept.add(`${vault.address}:${vault.chainId}`);
           planned.push({ vault, kind, curatorId, listed: true, viaName });
           chainPlanned++;
         }
@@ -537,7 +537,7 @@ export async function collectEulerData(): Promise<EulerCollectionResult> {
           continue;
         }
 
-        kept.add(`${addressLower}:146`);
+        kept.add(`${vault.address}:146`);
         planned.push({
           vault: {
             chainId: 146,
@@ -584,13 +584,12 @@ export async function collectEulerData(): Promise<EulerCollectionResult> {
     }
 
     // ── Stale sweep + frozen-duplicate retirement ───────────────────────────
+    // `kept` holds the exact address each planned vault is written under, and
+    // rows are matched on it case-sensitively, the same way the write matches
+    // them. A row that differs from a planned vault only by letter case is not
+    // the row this run wrote to: it is a twin, and it is retired here.
     const staleIds = eulerRows
-      .filter(
-        (v) =>
-          v.active &&
-          cleanChains.has(v.chainId) &&
-          !kept.has(`${v.address.toLowerCase()}:${v.chainId}`)
-      )
+      .filter((v) => v.active && cleanChains.has(v.chainId) && !kept.has(`${v.address}:${v.chainId}`))
       .map((v) => v.id);
     const deactivatedStale =
       staleIds.length > 0
