@@ -62,18 +62,18 @@ export const GET_VAULTS_V2_PAGINATED = gql`
 `;
 
 // Canonical curator registry: every curator org with its addresses across all
-// chains. Fetched once per collection run (inlining this on the paginated V2
-// vault query blows the API's complexity budget), then joined locally by
-// curator address.
+// chains. FALLBACK ONLY since 2026-12-09: the collector reads the registry from
+// the REST API (GET /v0/curators) and uses this when that call fails.
+// No Curator.id / CuratorAddress.chainId: Morpho removed both on 2026-12-03
+// (GraphQL retirement, full removal 2027-01-31), which failed this query and
+// the V1 vault query below on every run for a week.
 export const GET_MORPHO_CURATORS = gql`
   query GetMorphoCurators($first: Int!, $skip: Int!) {
     curators(first: $first, skip: $skip) {
       items {
-        id
         name
         addresses {
           address
-          chainId
         }
       }
     }
@@ -84,6 +84,9 @@ export const GET_MORPHO_CURATORS = gql`
 // separate contracts from V2 — both generations coexist per chain and neither
 // list contains the other. V1 has no adapters (it allocates straight to
 // markets) and no separate management fee (state.fee is the performance fee).
+// state.curators keeps name + addresses only (see GET_MORPHO_CURATORS): it is
+// still the only attribution for vaults whose curator address is not in the
+// registry (20 of 147 Ethereum V1 vaults on 2026-12-09).
 export const GET_VAULTS_V1_PAGINATED = gql`
   query GetVaultsV1Paginated($first: Int!, $skip: Int!, $chainId: Int!, $minTvl: Float!) {
     vaults(
@@ -115,11 +118,9 @@ export const GET_VAULTS_V1_PAGINATED = gql`
           fee
           curator
           curators {
-            id
             name
             addresses {
               address
-              chainId
             }
           }
         }
