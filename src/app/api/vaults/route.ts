@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { EXCLUDED_CURATOR_VAULT_FILTER } from "@/lib/curator-aliases";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 export async function GET(request: NextRequest) {
   try {
@@ -19,54 +20,41 @@ export async function GET(request: NextRequest) {
     }
 
     // MINIMAL query - only select fields needed for the response
-    const vaults = await prisma.vault.findMany({
-      where: whereClause,
-      select: {
-        id: true,
-        address: true,
-        name: true,
-        symbol: true,
-        chainId: true,
-        assetAddress: true,
-        assetSymbol: true,
-        assetDecimals: true,
-        curatorAddress: true,
-        performanceFee: true,
-        managementFee: true,
-        turtleId: true,
-        protocol: true,
-        dataSource: true,
-        chainName: true,
-        estTotalAPR: true,
-        netAPR: true,
-        aprBreakdown: true,
-        warnings: true,
-        listed: true,
-        creationTimestamp: true,
-        updatedAt: true,
-        snapshots: {
-          orderBy: { timestamp: "desc" },
-          take: 1,
-          select: {
-            totalAssets: true,
-            totalAssetsUsd: true,
-            totalSupply: true,
-            sharePrice: true,
-            apy: true,
-            netApy: true,
-            avgApy: true,
-            avgNetApy: true,
-            timestamp: true,
+    const vaults = await withLatestSnapshot(
+      await prisma.vault.findMany({
+        where: whereClause,
+        select: {
+          id: true,
+          address: true,
+          name: true,
+          symbol: true,
+          chainId: true,
+          assetAddress: true,
+          assetSymbol: true,
+          assetDecimals: true,
+          curatorAddress: true,
+          performanceFee: true,
+          managementFee: true,
+          turtleId: true,
+          protocol: true,
+          dataSource: true,
+          chainName: true,
+          estTotalAPR: true,
+          netAPR: true,
+          aprBreakdown: true,
+          warnings: true,
+          listed: true,
+          creationTimestamp: true,
+          updatedAt: true,
+          curator: {
+            select: { name: true, address: true },
           },
         },
-        curator: {
-          select: { name: true, address: true },
+        orderBy: {
+          updatedAt: "desc",
         },
-      },
-      orderBy: {
-        updatedAt: "desc",
-      },
-    });
+      })
+    );
 
     // Simple response - no heavy calculations
     const response = vaults.map((vault) => {

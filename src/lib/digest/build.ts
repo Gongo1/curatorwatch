@@ -39,6 +39,7 @@ import type {
   DigestSpotlight,
   DigestYieldMover,
 } from "./types";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -160,24 +161,26 @@ export async function buildDigest(
   const launchCutoff = Math.floor(
     (now.getTime() - THRESHOLDS.VAULT_LIFECYCLE.LAUNCH_MAX_AGE_DAYS * 24 * HOUR) / 1000
   );
-  const newRows = await prisma.vault.findMany({
-    where: {
-      createdAt: { gte: since },
-      ...countedVaultWhere(now),
-      OR: [{ creationTimestamp: null }, { creationTimestamp: { gte: launchCutoff } }],
-    },
-    select: {
-      name: true,
-      assetSymbol: true,
-      chainName: true,
-      dataSource: true,
-      riskSnapshots: { take: 1, select: { id: true } }, // Morpho V2 marker
-      curator: { select: { name: true, address: true } },
-      snapshots: { orderBy: { timestamp: "desc" }, take: 1, select: { totalAssetsUsd: true } },
-    },
-    orderBy: { createdAt: "desc" },
-    take: 30,
-  });
+  const newRows = await withLatestSnapshot(
+    await prisma.vault.findMany({
+      where: {
+        createdAt: { gte: since },
+        ...countedVaultWhere(now),
+        OR: [{ creationTimestamp: null }, { creationTimestamp: { gte: launchCutoff } }],
+      },
+      select: {
+        id: true,
+        name: true,
+        assetSymbol: true,
+        chainName: true,
+        dataSource: true,
+        riskSnapshots: { take: 1, select: { id: true } }, // Morpho V2 marker
+        curator: { select: { name: true, address: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+    })
+  );
   const newVaults = newRows
     .filter((v) => !isExcluded(v))
     .map((v) => ({
@@ -344,16 +347,18 @@ export async function buildDigest(
     const addr = dossierKeys[(dayIndex + i) % dossierKeys.length];
     const c = aggByAddress.get(addr);
     if (!c) continue;
-    const spotVaults = await prisma.vault.findMany({
-      where: { curator: { address: addr }, ...countedVaultWhere(now) },
-      select: {
-        chainId: true,
-        protocol: true,
-        assetSymbol: true,
-        creationTimestamp: true,
-        snapshots: { orderBy: { timestamp: "desc" }, take: 1, select: { totalAssetsUsd: true } },
-      },
-    });
+    const spotVaults = await withLatestSnapshot(
+      await prisma.vault.findMany({
+        where: { curator: { address: addr }, ...countedVaultWhere(now) },
+        select: {
+          id: true,
+          chainId: true,
+          protocol: true,
+          assetSymbol: true,
+          creationTimestamp: true,
+        },
+      })
+    );
     if (spotVaults.length === 0) continue;
     const byAsset = new Map<string, number>();
     for (const v of spotVaults) {

@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { prisma } from "@/lib/db";
+import { latestSnapshotByVault } from "@/lib/db/latest-snapshots";
 import { sanitizeApyPct, sanitizeApyForStorage } from "@/lib/utils/sanitize-apy";
 import { prettyChainName } from "@/lib/turtle/chain-mapper";
 import { vaultCountingStatus } from "@/lib/data-quality/counting";
@@ -39,20 +40,19 @@ export const fetchVaultDetail = cache(async function fetchVaultDetail(
             orderBy: { publishedAt: "desc" },
             take: 5,
           },
-          vaults: {
-            include: {
-              snapshots: {
-                orderBy: { timestamp: "desc" },
-                take: 1,
-              },
-            },
-          },
+          vaults: true,
         },
       },
     },
   });
 
   if (!vault) return null;
+
+  // Latest snapshot of the curator's other vaults, by index (a nested include
+  // loads every snapshot those vaults ever had).
+  const siblingSnapshot = await latestSnapshotByVault(
+    (vault.curator?.vaults ?? []).filter((v) => v.id !== vault.id).map((v) => v.id)
+  );
 
   // Get only the latest adapter allocations (same snapshotTime)
   const latestAllocations = getLatestAllocations(vault.adapterAllocations);
@@ -111,8 +111,8 @@ export const fetchVaultDetail = cache(async function fetchVaultDetail(
             dataSource: v.dataSource,
             warnings: (v.warnings as Array<{ type: string; level: string }>) ?? [],
             listed: v.listed ?? true,
-            totalAssetsUsd: v.snapshots[0]?.totalAssetsUsd ?? 0,
-            avgNetApy: v.snapshots[0]?.avgNetApy ?? null,
+            totalAssetsUsd: siblingSnapshot.get(v.id)?.totalAssetsUsd ?? 0,
+            avgNetApy: siblingSnapshot.get(v.id)?.avgNetApy ?? null,
           }))
           .sort((a, b) => b.totalAssetsUsd - a.totalAssetsUsd),
       }

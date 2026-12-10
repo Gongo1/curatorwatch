@@ -5,27 +5,66 @@
  * distributor opportunities + distributor deposits). Auth is the server-only
  * TURTLE_API_KEY sent as `X-API-Key` (Turtle stopped reading Bearer tokens on
  * 2026-09-18). Runs from the collect-turtle cron after the main collection pass.
+ *
+ * On the v2 API since 2026-12-09: Turtle retired `/v1` outright (every path
+ * answers 404), which failed this sync on each run. Same two routes under
+ * `/v2`; what changed is the opportunity shape. The list is paged
+ * (`{ data, pagination }`), `receiptToken.chainId` is a flat number, and the
+ * deposit modes moved from `swapDirectEnabled` / `swapRouteEnabled` to
+ * `meta.directInteractionEnabled` / `meta.routedSwapEnabled`, next to a new
+ * `meta.depositEnabled` switch. The deposits route is unchanged.
  */
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 import { turtleApiKey } from "./client";
 
-const EARN_API_BASE = "https://earn.turtle.xyz/v1";
+const EARN_API_BASE = "https://earn.turtle.xyz/v2";
 const DISTRIBUTOR_ID = process.env.NEXT_PUBLIC_TURTLE_DISTRIBUTOR_ID ?? "";
 
 interface DealToken {
   address?: string;
-  chain?: { chainId?: string | number };
+  chainId?: string | number;
 }
 
 interface DealOpportunity {
   id: string;
   name: string;
   estimatedApr?: number;
-  swapDirectEnabled?: boolean;
-  swapRouteEnabled?: boolean;
-  receiptToken?: DealToken;
+  meta?: {
+    depositEnabled?: boolean;
+    directInteractionEnabled?: boolean;
+    routedSwapEnabled?: boolean;
+  } | null;
+  receiptToken?: DealToken | null;
+}
+
+/** Depositable through the API: deposits are on and at least one entry mode exists. */
+function isDepositable(o: DealOpportunity): boolean {
+  const m = o.meta;
+  if (!m || m.depositEnabled === false) return false;
+  return Boolean(m.directInteractionEnabled || m.routedSwapEnabled);
+}
+
+const OPPORTUNITY_PAGE_LIMIT = 100; // v2 hard-caps limit at 100
+const OPPORTUNITY_MAX_PAGES = 50;
+
+/** Every opportunity curated under the distributor (v2 pages the list). */
+async function fetchDistributorOpportunities(): Promise<DealOpportunity[]> {
+  const all: DealOpportunity[] = [];
+  for (let page = 1; page <= OPPORTUNITY_MAX_PAGES; page++) {
+    const raw = await earnGet<unknown>(
+      `/opportunities/distributors/${DISTRIBUTOR_ID}?page=${page}&limit=${OPPORTUNITY_PAGE_LIMIT}`
+    );
+    const batch = unwrapList<DealOpportunity>(raw, "opportunities");
+    all.push(...batch);
+    const totalPages =
+      raw && typeof raw === "object"
+        ? (raw as { pagination?: { totalPages?: number } }).pagination?.totalPages
+        : undefined;
+    if (totalPages != null ? page >= totalPages : batch.length < OPPORTUNITY_PAGE_LIMIT) break;
+  }
+  return all;
 }
 
 interface ApiDeposit {
@@ -80,10 +119,7 @@ function unwrapList<T>(data: unknown, key: string): T[] {
  * Rows are written only when the mapping changed; dealCheckedAt stamps the write.
  */
 async function syncDealMapping() {
-  const raw = await earnGet<unknown>(
-    `/opportunities/distributors/${DISTRIBUTOR_ID}`
-  );
-  const opps = unwrapList<DealOpportunity>(raw, "opportunities");
+  const opps = await fetchDistributorOpportunities();
   // An empty list would clear every existing deal mapping below. The distributor
   // always has deals, so treat empty as a response-shape or auth problem.
   if (opps.length === 0) {
@@ -123,10 +159,8 @@ async function syncDealMapping() {
   for (const o of opps) {
     const rt = o.receiptToken;
     const viaReceipt =
-      rt?.address && rt.chain?.chainId != null
-        ? byAddrChain.get(
-            `${rt.address.toLowerCase()}:${Number(rt.chain.chainId)}`
-          )
+      rt?.address && rt.chainId != null
+        ? byAddrChain.get(`${rt.address.toLowerCase()}:${Number(rt.chainId)}`)
         : undefined;
     const vault = byTurtleId.get(o.id) ?? viaReceipt;
     if (!vault) {
@@ -135,7 +169,7 @@ async function syncDealMapping() {
     }
     if (mappedVaultIds.has(vault.id)) continue; // first match wins
     mappedVaultIds.add(vault.id);
-    const depositable = Boolean(o.swapDirectEnabled || o.swapRouteEnabled);
+    const depositable = isDepositable(o);
     const estApr = o.estimatedApr ?? null;
     const changed =
       vault.dealOpportunityId !== o.id ||

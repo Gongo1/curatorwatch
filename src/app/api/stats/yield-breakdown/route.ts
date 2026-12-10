@@ -4,6 +4,7 @@ import { cacheGet, cacheSet } from "@/lib/cache";
 import { EXCLUDED_CURATOR_VAULT_FILTER } from "@/lib/curator-aliases";
 import { countedVaultWhere } from "@/lib/data-quality/counting";
 import { sanitizeApy } from "@/lib/utils/sanitize-apy";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 interface VaultYieldData {
   vaultId: string;
@@ -64,47 +65,41 @@ export async function GET(request: Request) {
     }
 
     // Get all vaults with their latest snapshots and curator info
-    const vaults = await prisma.vault.findMany({
-      where: {
-        ...countedVaultWhere(),
-        ...(dataSource ? { dataSource } : {}),
-        ...EXCLUDED_CURATOR_VAULT_FILTER,
-      },
-      select: {
-        id: true,
-        address: true,
-        name: true,
-        dataSource: true,
-        grade: true,
-        gradeFailures: true,
-        warnings: true,
-        listed: true,
-        creationTimestamp: true,
-        assetSymbol: true,
-        performanceFee: true,
-        managementFee: true,
-        estTotalAPR: true,
-        netAPR: true,
-        createdAt: true,
-        curatorId: true,
-        curatorAddress: true,
-        curator: {
-          select: {
-            id: true,
-            name: true,
-            address: true,
+    const vaults = await withLatestSnapshot(
+      await prisma.vault.findMany({
+        where: {
+          ...countedVaultWhere(),
+          ...(dataSource ? { dataSource } : {}),
+          ...EXCLUDED_CURATOR_VAULT_FILTER,
+        },
+        select: {
+          id: true,
+          address: true,
+          name: true,
+          dataSource: true,
+          grade: true,
+          gradeFailures: true,
+          warnings: true,
+          listed: true,
+          creationTimestamp: true,
+          assetSymbol: true,
+          performanceFee: true,
+          managementFee: true,
+          estTotalAPR: true,
+          netAPR: true,
+          createdAt: true,
+          curatorId: true,
+          curatorAddress: true,
+          curator: {
+            select: {
+              id: true,
+              name: true,
+              address: true,
+            },
           },
         },
-        snapshots: {
-          orderBy: { timestamp: "desc" },
-          take: 1,
-          select: {
-            totalAssetsUsd: true,
-            avgNetApy: true,
-          },
-        },
-      },
-    });
+      })
+    );
 
     const vaultYields: VaultYieldData[] = [];
     const curatorAggregates: Record<string, {

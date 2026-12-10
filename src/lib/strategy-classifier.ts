@@ -6,6 +6,7 @@
  */
 
 import { prisma } from "@/lib/db";
+import { withLatestVaultSnapshots } from "@/lib/db/latest-snapshots";
 
 // ============================================================================
 // TYPES
@@ -488,7 +489,7 @@ async function calculateVaultMetrics(vaultAddress: string): Promise<StrategyMetr
 }
 
 async function calculateCuratorMetrics(curatorAddress: string): Promise<StrategyMetrics> {
-  const curator = await prisma.curator.findFirst({
+  const curatorRow = await prisma.curator.findFirst({
     where: { address: { equals: curatorAddress, mode: "insensitive" } },
     include: {
       vaults: {
@@ -505,18 +506,15 @@ async function calculateCuratorMetrics(curatorAddress: string): Promise<Strategy
             orderBy: { timestamp: "desc" },
             take: 10,
           },
-          snapshots: {
-            orderBy: { timestamp: "desc" },
-            take: 1,
-          },
         },
       },
     },
   });
 
-  if (!curator || curator.vaults.length === 0) {
+  if (!curatorRow || curatorRow.vaults.length === 0) {
     return getDefaultMetrics();
   }
+  const [curator] = await withLatestVaultSnapshots([curatorRow]);
 
   // Aggregate metrics across all curator vaults
   let totalReallocationFreq = 0;

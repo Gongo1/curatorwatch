@@ -12,9 +12,10 @@ const API_DELAY_MS = 200;
 // A hung request must not hold the function past its cap (the time budget
 // below is only checked between pages). A timeout throws, failing the step.
 const REQUEST_TIMEOUT_MS = 30_000;
-// The Morpho API rejects skip > 10,000, so MAX_PAGES * BATCH_SIZE must stay
-// within 10,500 (last page requested at skip 9,500).
-const MAX_PAGES = 20;
+// Backstop only: the time budget below is what normally ends a run. Paging is
+// by timestamp cursor (see collectLiquidations), so the Morpho API's
+// skip <= 10,000 limit no longer caps how far one run can read.
+const MAX_PAGES = 200;
 // Stop paging after this long; the rest is picked up by the next run. Keeps the
 // step well inside the collect-market-data 900s cap alongside allocations.
 const TIME_BUDGET_MS = 180_000;
@@ -39,15 +40,82 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * Read liquidation pages OLDEST-first from `timestampGte`, handing each page
+ * to `onPage`. No database access here, so the paging can be exercised alone.
+ *
+ * Paging moves a timestamp cursor, not an offset: after each page the floor
+ * becomes the last timestamp read and the offset restarts at 0 (rows sharing
+ * that second are re-read; the caller's insert skips duplicates). The offset
+ * only grows while a full page sits inside one second. Offset-only paging
+ * could read 10,000 rows per run (API limit), and on 2026-12-04 a cascade put
+ * ~10,000 liquidations inside the 1h lookback window: every run re-read that
+ * same hour, stored nothing, and the table froze for 5 days behind "ok" runs.
+ *
+ * Returns `backlog`: rows the API still holds past the last page read (0 once
+ * caught up; positive when the page or time budget ended the run early).
+ */
+export async function pageLiquidations(
+  timestampGte: number,
+  onPage: (items: LiquidationTransaction[], page: number) => Promise<void>,
+  startedAt: number = Date.now()
+): Promise<{ pages: number; fetched: number; backlog: number; reachedSec: number }> {
+  // Cursor: rows with timestamp >= cursor, read from offset `skip`.
+  let cursor = timestampGte;
+  let skip = 0;
+  let fetched = 0;
+  let backlog = 0;
+  let pages = 0;
+
+  while (pages < MAX_PAGES) {
+    const response = await morphoClient.request<LiquidationTransactionsResponse>({
+      document: GET_LIQUIDATION_TRANSACTIONS,
+      variables: { first: BATCH_SIZE, skip, timestampGte: cursor },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    const { items, pageInfo } = response.marketTransactions;
+    if (items.length === 0) {
+      backlog = 0;
+      break;
+    }
+    pages++;
+    fetched += items.length;
+    backlog = Math.max(0, pageInfo.countTotal - skip - items.length);
+
+    await onPage(items, pages);
+
+    if (backlog === 0) break;
+
+    const lastTs = Number(items[items.length - 1].timestamp);
+    if (Number.isFinite(lastTs) && lastTs > cursor) {
+      cursor = lastTs;
+      skip = 0;
+    } else {
+      // The whole page shares the cursor's second: page inside it by offset.
+      skip += BATCH_SIZE;
+    }
+
+    if (Date.now() - startedAt > TIME_BUDGET_MS) {
+      log("Time budget reached; remaining backlog continues next run.");
+      break;
+    }
+    await sleep(API_DELAY_MS);
+  }
+
+  return { pages, fetched, backlog, reachedSec: cursor };
+}
+
+/**
  * Collect liquidation transactions from the Morpho API.
  *
- * Pages OLDEST-first from the newest stored liquidation (minus a lookback), so
- * the stored history never has holes: if a run hits its page/time budget, the
- * next run resumes from where this one stopped. This is how a backlog (e.g. the
+ * Starts from the newest stored liquidation (minus a lookback), so the stored
+ * history never has holes: if a run hits its page/time budget, the next run
+ * resumes from where this one stopped. This is how a backlog (e.g. the
  * 2026-07-29 → 2026-09-30 outage) catches up over one or more runs. Inserts are
  * idempotent via createMany skipDuplicates on (txHash, marketUniqueKey, borrower).
  *
- * Fetch and write errors propagate — callers must treat a throw as a failed run.
+ * Fetch and write errors propagate — callers must treat a throw as a failed
+ * run. So does a run that stores nothing while rows remain ahead of it.
  */
 export async function collectLiquidations(): Promise<{
   fetched: number;
@@ -58,12 +126,9 @@ export async function collectLiquidations(): Promise<{
   backlog: number;
 }> {
   const startedAt = Date.now();
-  let fetched = 0;
   let stored = 0;
   let unpriced = 0;
   let skipped = 0;
-  let skip = 0;
-  let countTotal = 0;
 
   const newest = await prisma.liquidation.aggregate({ _max: { timestamp: true } });
   const newestSec = newest._max.timestamp
@@ -77,56 +142,48 @@ export async function collectLiquidations(): Promise<{
 
   log(`Starting liquidation collection from ${fromTimestamp}...`);
 
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const response = await morphoClient.request<LiquidationTransactionsResponse>({
-      document: GET_LIQUIDATION_TRANSACTIONS,
-      variables: { first: BATCH_SIZE, skip, timestampGte },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    const { items, pageInfo } = response.marketTransactions;
-    countTotal = pageInfo.countTotal;
-
-    if (items.length === 0) break;
-    fetched += items.length;
-
-    const rows = [];
-    for (const tx of items) {
-      const row = toLiquidationRow(tx);
-      if (!row) {
-        skipped++;
-        continue;
+  const { fetched, backlog } = await pageLiquidations(
+    timestampGte,
+    async (items, page) => {
+      const rows = [];
+      for (const tx of items) {
+        const row = toLiquidationRow(tx);
+        if (!row) {
+          skipped++;
+          continue;
+        }
+        if (row.unpriced) unpriced++;
+        rows.push(row.data);
       }
-      if (row.unpriced) unpriced++;
-      rows.push(row.data);
-    }
 
-    if (rows.length === 0) {
-      // A full page we cannot map means the API shape changed — fail loud.
-      throw new Error(
-        `Liquidations page ${page + 1}: none of ${items.length} items could be mapped`
-      );
-    }
+      if (rows.length === 0) {
+        // A full page we cannot map means the API shape changed — fail loud.
+        throw new Error(
+          `Liquidations page ${page}: none of ${items.length} items could be mapped`
+        );
+      }
 
-    const result = await prisma.liquidation.createMany({ data: rows, skipDuplicates: true });
-    stored += result.count;
+      const result = await prisma.liquidation.createMany({ data: rows, skipDuplicates: true });
+      stored += result.count;
 
-    log(`  Page ${page + 1}: ${items.length} fetched, ${result.count} new`);
+      log(`  Page ${page}: ${items.length} fetched, ${result.count} new`);
+    },
+    startedAt
+  );
 
-    skip += BATCH_SIZE;
-    if (skip >= countTotal) break;
-    if (Date.now() - startedAt > TIME_BUDGET_MS) {
-      log("Time budget reached; remaining backlog continues next run.");
-      break;
-    }
-    await sleep(API_DELAY_MS);
-  }
-
-  const backlog = Math.max(0, countTotal - skip);
   log(
     `Liquidation collection complete: ${fetched} fetched, ${stored} stored, ` +
       `${unpriced} unpriced, ${skipped} skipped, ${backlog} left for next run`
   );
+
+  // No progress with rows still ahead is a stall, not a quiet run: the next
+  // run would start from the same floor and do the same again.
+  if (stored === 0 && backlog > 0) {
+    throw new Error(
+      `Liquidations stalled: read ${fetched} rows from ${fromTimestamp}, stored 0, ` +
+        `${backlog} still ahead (lookback window larger than one run's budget?)`
+    );
+  }
   return { fetched, stored, unpriced, skipped, fromTimestamp, backlog };
 }
 

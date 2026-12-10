@@ -21,9 +21,11 @@ export interface MorphoCurator {
 // its curator addresses across every chain. This is what lets a Base vault by
 // Gauntlet resolve to the same Curator row as Gauntlet's Ethereum vaults.
 export interface MorphoCanonicalCurator {
-  id: string;
+  /** Registry slug (REST `curator_id`). Absent on the GraphQL shapes. */
+  id?: string;
   name: string;
-  addresses: { address: string; chainId: number }[];
+  /** chainId is set by the REST registry only (GraphQL dropped it 2026-12-03). */
+  addresses: { address: string; chainId?: number }[];
 }
 
 export interface MorphoVaultWarning {

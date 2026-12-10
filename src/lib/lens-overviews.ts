@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db";
 import { EXCLUDED_CURATOR_VAULT_FILTER } from "@/lib/curator-aliases";
 import { sanitizeApy } from "@/lib/utils/sanitize-apy";
 import { countedVaultWhere } from "@/lib/data-quality/counting";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 // ── Fees ─────────────────────────────────────────────────────────────────────
 
@@ -37,20 +38,18 @@ export interface FeesOverview {
  * contribute nothing, so the ranking naturally surfaces who actually charges.
  */
 export async function fetchFeesOverview(): Promise<FeesOverview> {
-  const vaults = await prisma.vault.findMany({
-    where: { ...countedVaultWhere(), curatorId: { not: null }, ...EXCLUDED_CURATOR_VAULT_FILTER },
-    select: {
-      curatorId: true,
-      performanceFee: true,
-      managementFee: true,
-      curator: { select: { name: true, address: true } },
-      snapshots: {
-        orderBy: { timestamp: "desc" },
-        take: 1,
-        select: { totalAssetsUsd: true, avgNetApy: true },
+  const vaults = await withLatestSnapshot(
+    await prisma.vault.findMany({
+      where: { ...countedVaultWhere(), curatorId: { not: null }, ...EXCLUDED_CURATOR_VAULT_FILTER },
+      select: {
+        id: true,
+        curatorId: true,
+        performanceFee: true,
+        managementFee: true,
+        curator: { select: { name: true, address: true } },
       },
-    },
-  });
+    })
+  );
 
   const byCurator = new Map<string, CuratorFeeRow & { perfWeighted: number }>();
   // Bands cover fee-CHARGING vaults only (perf > 0); the large 0% cohort is

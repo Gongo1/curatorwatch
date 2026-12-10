@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { EXCLUDED_CURATOR_VAULT_FILTER } from "@/lib/curator-aliases";
 import { cacheGet, cacheSet } from "@/lib/cache";
 import { countedVaultWhere } from "@/lib/data-quality/counting";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 export async function GET() {
   try {
@@ -14,19 +15,17 @@ export async function GET() {
       });
     }
 
-    const vaults = await prisma.vault.findMany({
-      where: { ...countedVaultWhere(), ...EXCLUDED_CURATOR_VAULT_FILTER },
-      select: {
-        dataSource: true,
-        curatorId: true,
-        curatorAddress: true,
-        snapshots: {
-          orderBy: { timestamp: "desc" },
-          take: 1,
-          select: { totalAssetsUsd: true },
+    const vaults = await withLatestSnapshot(
+      await prisma.vault.findMany({
+        where: { ...countedVaultWhere(), ...EXCLUDED_CURATOR_VAULT_FILTER },
+        select: {
+          id: true,
+          dataSource: true,
+          curatorId: true,
+          curatorAddress: true,
         },
-      },
-    });
+      })
+    );
 
     const coverage: Record<string, { vaults: number; aum: number; curators: Set<string> }> = {};
 

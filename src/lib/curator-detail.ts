@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { prisma } from "@/lib/db";
+import { withLatestVaultSnapshots } from "@/lib/db/latest-snapshots";
 import { resolveCuratorSlug } from "@/lib/curator-aliases";
 import { sanitizeApyPct, sanitizeApyForStorage } from "@/lib/utils/sanitize-apy";
 import { prettyChainName } from "@/lib/turtle/chain-mapper";
@@ -123,7 +124,7 @@ export const fetchCuratorDetail = cache(async function fetchCuratorDetail(
   const resolvedAddress = await resolveCuratorSlug(addressOrSlug);
 
   // Fetch curator by address with risk data for strategy calculation
-  const curator = await prisma.curator.findUnique({
+  const curatorRow = await prisma.curator.findUnique({
     where: { address: resolvedAddress },
     include: {
       news: {
@@ -132,10 +133,6 @@ export const fetchCuratorDetail = cache(async function fetchCuratorDetail(
       },
       vaults: {
         include: {
-          snapshots: {
-            orderBy: { timestamp: "desc" },
-            take: 1,
-          },
           riskSnapshots: {
             orderBy: { timestamp: "desc" },
             take: 1,
@@ -152,7 +149,10 @@ export const fetchCuratorDetail = cache(async function fetchCuratorDetail(
     },
   });
 
-  if (!curator) return null;
+  if (!curatorRow) return null;
+  // Each vault's latest snapshot, by index (not a nested include, which loads
+  // every snapshot the curator's vaults ever had).
+  const [curator] = await withLatestVaultSnapshots([curatorRow]);
 
   // Calculate strategy classification
   const { strategyType } = classifyStrategy(curator.vaults);

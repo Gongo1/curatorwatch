@@ -23,11 +23,13 @@ export async function GET(request: NextRequest) {
 
   return withCronRun("health", async () => {
     const report = await getHealthReport();
-    const stepErrors: Record<string, string> = {};
-    for (const b of report.breaches) stepErrors[b.key] = b.message;
-
     const alert = await alertAdminOnce(report.breaches);
+
+    // adminEmail first: the run log keeps 2,000 chars of the joined step
+    // errors, and a failed alert email must not be the part that gets cut.
+    const stepErrors: Record<string, string> = {};
     if (alert.error) stepErrors.adminEmail = alert.error;
+    for (const b of report.breaches) stepErrors[b.key] = b.message;
     if (report.breaches.length > 0) {
       console.error("[CRON] Health breaches:", report.breaches);
     }

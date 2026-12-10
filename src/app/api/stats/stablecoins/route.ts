@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { EXCLUDED_CURATOR_VAULT_FILTER } from "@/lib/curator-aliases";
 import { cacheGet, cacheSet } from "@/lib/cache";
 import { countedVaultWhere } from "@/lib/data-quality/counting";
+import { withLatestSnapshot } from "@/lib/db/latest-snapshots";
 
 export async function GET() {
   try {
@@ -15,22 +16,18 @@ export async function GET() {
     }
 
     // Get total assets by asset symbol from latest snapshots
-    const vaults = await prisma.vault.findMany({
-      where: {
-        ...countedVaultWhere(),
-        ...EXCLUDED_CURATOR_VAULT_FILTER,
-      },
-      select: {
-        assetSymbol: true,
-        snapshots: {
-          select: {
-            totalAssetsUsd: true,
-          },
-          orderBy: { timestamp: "desc" },
-          take: 1,
+    const vaults = await withLatestSnapshot(
+      await prisma.vault.findMany({
+        where: {
+          ...countedVaultWhere(),
+          ...EXCLUDED_CURATOR_VAULT_FILTER,
         },
-      },
-    });
+        select: {
+          id: true,
+          assetSymbol: true,
+        },
+      })
+    );
 
     // Aggregate by asset symbol
     const assetTotals: Record<string, number> = {};

@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
-import { morphoClient } from "../lib/graphql/client";
+import { morphoClient, MORPHO_REST_URL } from "../lib/graphql/client";
 import {
   GET_VAULTS_V2_PAGINATED,
   GET_VAULTS_V1_PAGINATED,
@@ -146,44 +146,113 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface RestCurator {
+  curator_id?: string;
+  name?: string;
+  addresses?: { chain_id?: number; curator_address?: string }[];
+}
+
+/** Curator orgs from the REST registry (GET /v0/curators, cursor-paged). */
+async function fetchCuratorOrgsRest(): Promise<MorphoCanonicalCurator[]> {
+  const orgs: MorphoCanonicalCurator[] = [];
+  let cursor: string | null = null;
+  // The whole registry fits one page today (47 orgs); the cap only stops a
+  // cursor that never ends.
+  for (let page = 0; page < 50; page++) {
+    const url = new URL(`${MORPHO_REST_URL}/curators`);
+    url.searchParams.set("limit", "100");
+    if (cursor) url.searchParams.set("cursor", cursor);
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`GET /v0/curators -> ${res.status} ${res.statusText}`);
+    const body = (await res.json()) as { data?: RestCurator[]; cursor?: string | null };
+    if (!Array.isArray(body.data)) throw new Error("GET /v0/curators: unexpected response shape");
+    for (const c of body.data) {
+      if (!c.name) continue;
+      orgs.push({
+        id: c.curator_id,
+        name: c.name,
+        addresses: (c.addresses ?? []).flatMap((a) =>
+          a.curator_address ? [{ address: a.curator_address, chainId: a.chain_id }] : []
+        ),
+      });
+    }
+    cursor = body.cursor ?? null;
+    if (!cursor) break;
+  }
+  if (orgs.length === 0) throw new Error("GET /v0/curators: empty registry");
+  return orgs;
+}
+
+/** The same registry from the retiring GraphQL API (fallback). */
+async function fetchCuratorOrgsGraphql(): Promise<MorphoCanonicalCurator[]> {
+  const orgs: MorphoCanonicalCurator[] = [];
+  let skip = 0;
+  while (true) {
+    const response = await morphoClient.request<{
+      curators: { items: MorphoCanonicalCurator[] };
+    }>({
+      document: GET_MORPHO_CURATORS,
+      variables: { first: BATCH_SIZE, skip },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const items = response.curators.items;
+    orgs.push(...items);
+    if (items.length < BATCH_SIZE) break;
+    skip += BATCH_SIZE;
+    await sleep(API_DELAY_MS);
+  }
+  if (orgs.length === 0) throw new Error("GraphQL curators: empty registry");
+  return orgs;
+}
+
 /**
  * Fetch the canonical curator registry (org id/name + addresses across every
  * chain) once per run and index it by lowercase curator address. Used to
  * resolve a vault's curator address to the same Curator row regardless of
- * which chain the vault lives on. An empty map (registry fetch failure)
- * degrades gracefully to address-only resolution — today's behavior.
+ * which chain the vault lives on.
+ *
+ * Source: the REST API, then the retiring GraphQL API. If both fail the map is
+ * empty and the run degrades to address-only resolution, but no longer
+ * quietly: the failure is pushed to `errors`, which the caller reports as a
+ * source error (cron "partial"). From 2026-12-03 to 12-09 the registry query
+ * failed on every run and nothing surfaced it, so a new non-Ethereum vault
+ * could have minted a second row for an existing curator.
  */
-export async function fetchMorphoCuratorRegistry(): Promise<Map<string, MorphoCanonicalCurator>> {
+export async function fetchMorphoCuratorRegistry(
+  errors: string[] = []
+): Promise<Map<string, MorphoCanonicalCurator>> {
   const byAddress = new Map<string, MorphoCanonicalCurator>();
-  let skip = 0;
+  let orgs: MorphoCanonicalCurator[] = [];
+  let source = "REST";
 
-  while (true) {
+  try {
+    orgs = await fetchCuratorOrgsRest();
+  } catch (restError) {
+    logError("Curator registry: REST fetch failed, trying GraphQL", restError);
+    source = "GraphQL fallback";
     try {
-      const response = await morphoClient.request<{
-        curators: { items: MorphoCanonicalCurator[] };
-      }>({
-        document: GET_MORPHO_CURATORS,
-        variables: { first: BATCH_SIZE, skip },
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-
-      const items = response.curators.items;
-      for (const org of items) {
-        for (const a of org.addresses) {
-          const key = a.address.toLowerCase();
-          if (!byAddress.has(key)) byAddress.set(key, org);
-        }
-      }
-      if (items.length < BATCH_SIZE) break;
-      skip += BATCH_SIZE;
-      await sleep(API_DELAY_MS);
-    } catch (error) {
-      logError(`Failed to fetch curator registry at skip=${skip}`, error);
-      break;
+      orgs = await fetchCuratorOrgsGraphql();
+    } catch (gqlError) {
+      logError("Curator registry: GraphQL fallback failed too", gqlError);
+      const text = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      errors.push(
+        `Curator registry unavailable (REST: ${text(restError)}; GraphQL: ${text(gqlError)}): ` +
+          "curators resolved by address only this run"
+      );
     }
   }
 
-  log(`Curator registry: ${byAddress.size} curator addresses mapped`);
+  for (const org of orgs) {
+    for (const a of org.addresses) {
+      const key = a.address.toLowerCase();
+      if (!byAddress.has(key)) byAddress.set(key, org);
+    }
+  }
+
+  log(`Curator registry: ${byAddress.size} curator addresses mapped (${orgs.length} orgs, ${source})`);
   return byAddress;
 }
 
@@ -1339,8 +1408,15 @@ export async function collectData(options: CollectionOptions = {}): Promise<Coll
       phantomFlagged: 0,
     };
 
-    // Canonical curator identities, fetched once and shared by every chain
-    const curatorRegistry = await fetchMorphoCuratorRegistry();
+    // Canonical curator identities, fetched once and shared by every chain.
+    // A registry outage is a source error: the run still collects, but reads
+    // "partial" instead of hiding the degraded curator matching.
+    const registryErrors: string[] = [];
+    const curatorRegistry = await fetchMorphoCuratorRegistry(registryErrors);
+    for (const msg of registryErrors) {
+      errors.push(msg);
+      sourceErrors.push(msg);
+    }
 
     // ~30-day-old snapshots for the phantom-accrual test (one query per run)
     const phantomBaselines = await fetchPhantomBaselines("morpho");
@@ -1443,7 +1519,12 @@ export async function collectData(options: CollectionOptions = {}): Promise<Coll
           result.changesDetected += batchResult.changesDetected;
           result.phantomFlagged += batchResult.phantomFlagged;
         } catch (error) {
-          const msg = `${label} collection failed: ${error instanceof Error ? error.message : error}`;
+          // A graphql-request error message carries the whole request and
+          // response as JSON (several KB). Keep the head, which is the cause:
+          // the run log stores 2,000 chars for ALL sources, and one untrimmed
+          // dump hid the other seven failing chains from the health report.
+          const cause = (error instanceof Error ? error.message : String(error)).slice(0, 240);
+          const msg = `${label} collection failed: ${cause}`;
           logError(msg);
           errors.push(msg);
           sourceErrors.push(msg);

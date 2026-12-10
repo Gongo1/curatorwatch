@@ -3,8 +3,8 @@
  *
  * Sonic (chainId 146) is an "SDK-only" chain in Euler's app config — the v3
  * REST API 404s for it — so vault state is read straight from the contracts
- * via public RPCs. The vault list and curator attribution still come from
- * euler-labels (the registry the Euler app itself uses).
+ * via public RPCs. The vault list and curator attribution come from the v3
+ * labels API (`/v3/labels/vaults?chainId=146`), which does carry Sonic.
  *
  * Deprecation nuance, verified on-chain 2026-07-07: Euler marks all of MEV
  * Capital's Sonic clusters "Deprecated due to low activity", yet ~$26.5M of
@@ -21,7 +21,7 @@
 
 import { isStablecoin } from "../utils/asset-class";
 import { mapLimit } from "../utils/map-limit";
-import { requestSignal } from "./client";
+import { fetchEulerVaultLabels, requestSignal } from "./client";
 
 const SONIC_RPCS = ["https://rpc.soniclabs.com", "https://sonic.drpc.org"];
 // Per request (each RPC in the fallback list gets its own). Measured
@@ -138,15 +138,6 @@ export interface SonicEulerVault {
   productName: string;
 }
 
-interface LabelProduct {
-  name: string;
-  entity: string | string[];
-  vaults?: string[];
-  deprecatedVaults?: string[];
-  deprecationReason?: string;
-  url?: string;
-}
-
 export interface SonicFetchResult {
   vaults: SonicEulerVault[];
   skippedNonStable: { symbol: string; assets: number }[];
@@ -160,17 +151,9 @@ export interface SonicFetchResult {
  *   count as unreadable (so the Sonic stale sweep is skipped for this run).
  */
 export async function fetchSonicEulerVaults(signal?: AbortSignal): Promise<SonicFetchResult> {
-  // The labels are the vault list here — an unreadable file must fail the
-  // run, not read as "Sonic has no vaults".
-  const [products, entities] = await Promise.all(
-    ["products.json", "entities.json"].map(async (file) => {
-      const r = await fetch(`https://labels.euler.finance/master/146/${file}`, {
-        signal: requestSignal(signal, RPC_TIMEOUT_MS),
-      });
-      if (!r.ok) throw new Error(`Euler labels error (146/${file}): ${r.status}`);
-      return r.json();
-    })
-  );
+  // The labels are the vault list here: an unreadable list must fail the
+  // run, not read as "Sonic has no vaults" (fetchEulerVaultLabels throws).
+  const labels = await fetchEulerVaultLabels(146, signal);
 
   const skippedNonStable: SonicFetchResult["skippedNonStable"] = [];
   let skippedInsolvency = 0;
@@ -181,25 +164,21 @@ export async function fetchSonicEulerVaults(signal?: AbortSignal): Promise<Sonic
   const reads: {
     address: string;
     listed: boolean;
-    product: LabelProduct;
+    product: { name: string };
     entity: { name: string; url?: string };
   }[] = [];
-  for (const product of Object.values(products as Record<string, LabelProduct>)) {
-    const slug = Array.isArray(product.entity) ? product.entity[0] : product.entity;
-    const entity = (entities as Record<string, { name?: string; url?: string }>)[slug];
-    if (!entity?.name) continue;
-
-    const insolvency = /insolven/i.test(product.deprecationReason ?? "");
-    const candidates: { address: string; listed: boolean }[] = [
-      ...(product.vaults ?? []).map((address) => ({ address, listed: true })),
-      ...(insolvency
-        ? []
-        : (product.deprecatedVaults ?? []).map((address) => ({ address, listed: false }))),
-    ];
-    if (insolvency) skippedInsolvency += (product.deprecatedVaults ?? []).length;
-    for (const c of candidates) {
-      reads.push({ ...c, product, entity: { name: entity.name, url: entity.url } });
+  for (const label of labels) {
+    if (!label.entityName) continue;
+    if (label.deprecated && /insolven/i.test(label.deprecationReason ?? "")) {
+      skippedInsolvency++;
+      continue;
     }
+    reads.push({
+      address: label.address,
+      listed: !label.deprecated,
+      product: { name: label.productName ?? label.entityName },
+      entity: { name: label.entityName, url: label.entityUrl },
+    });
   }
   const attempted = reads.length;
 
